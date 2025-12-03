@@ -1,0 +1,5 @@
+{
+  "name": "Porta 65 Jovem Simulator",
+  "description": "A comprehensive simulator for the Porta 65 Jovem rental subsidy program, updated with the 2024 legislation (DL 42/2024). Features real-time calculation, interactive charts, and support for the latest rules regarding rent limits and income effort rates.",
+  "requestFramePermissions": []
+}
