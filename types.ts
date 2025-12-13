@@ -8,6 +8,7 @@ export enum Municipality {
 }
 
 export enum Typology {
+  T0 = 'T0',
   T1 = 'T1',
   T2 = 'T2',
   T3 = 'T3',
@@ -18,7 +19,9 @@ export enum Typology {
 export interface SimulationData {
   municipality: Municipality;
   peopleCount: number;
+  typology: Typology; // Selected typology
   incomes: number[]; // Gross monthly income per person
+  ages: number[]; // Age per person
   isARU: boolean; // Urban Rehabilitation Area
   isSingleParent: boolean;
   hasDisability: boolean;

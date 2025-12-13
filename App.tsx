@@ -1,18 +1,49 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
 import { AreaChart, Area, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, Legend, ReferenceDot } from 'recharts';
-import { Home, Users, Euro, MapPin, CheckCircle2, AlertTriangle, Building2, TrendingUp, Info, Trophy, Calendar } from 'lucide-react';
+import { Euro, MapPin, CheckCircle2, AlertTriangle, Building2, TrendingUp, Info, Trophy, Calendar, Lightbulb, User, XCircle } from 'lucide-react';
 
 import { Municipality, Typology, SimulationData } from './types';
 import { RENT_LIMITS, COLORS, RMMG } from './constants';
 import { InfoCard } from './components/InfoCard';
 import { FormulaDisplay } from './components/FormulaDisplay';
 
+// Helper component for analyst notes
+const AnalystTip = ({ title, children, type = 'info' }: { title: string, children?: React.ReactNode, type?: 'info' | 'warning' | 'success' | 'danger' }) => {
+  const styles = {
+    info: 'bg-blue-50 border-blue-200 text-blue-800 icon-blue-600',
+    warning: 'bg-amber-50 border-amber-200 text-amber-800 icon-amber-600',
+    success: 'bg-emerald-50 border-emerald-200 text-emerald-800 icon-emerald-600',
+    danger: 'bg-red-50 border-red-200 text-red-800 icon-red-600',
+  };
+  
+  const currentStyle = styles[type];
+  const iconColor = currentStyle.split(' ').find(c => c.startsWith('icon-'))?.replace('icon-', 'text-') || 'text-blue-600';
+
+  return (
+    <div className={`mt-4 border rounded-lg p-4 flex gap-3 text-sm ${currentStyle.replace(/icon-[\w-]+/g, '')}`}>
+      <Lightbulb className={`w-5 h-5 shrink-0 ${iconColor}`} />
+      <div>
+        <h4 className="font-bold mb-1 flex items-center gap-2">
+          {title}
+          <span className="text-[10px] uppercase tracking-wider font-extrabold px-1.5 py-0.5 rounded bg-white/50 border border-black/5">Nota do Analista</span>
+        </h4>
+        <div className="opacity-90 leading-relaxed">{children}</div>
+      </div>
+    </div>
+  );
+};
+
+// Typology order for comparison
+const TYPOLOGY_ORDER = [Typology.T0, Typology.T1, Typology.T2, Typology.T3, Typology.T4, Typology.T5];
+
 function App() {
   // --- State ---
   const [data, setData] = useState<SimulationData>({
     municipality: Municipality.PORTO,
     peopleCount: 1,
-    incomes: [1000], // default 1 person earning 1000
+    typology: Typology.T1, // Default selected typology
+    incomes: [1000],
+    ages: [25], // Default age
     isARU: false,
     isSingleParent: false,
     hasDisability: false,
@@ -29,45 +60,122 @@ function App() {
     setData({ ...data, incomes: newIncomes });
   };
 
+  const handleAgeChange = (index: number, value: string) => {
+    const newAges = [...data.ages];
+    newAges[index] = Number(value);
+    setData({ ...data, ages: newAges });
+  };
+
   const handlePeopleCountChange = (count: number) => {
     const newIncomes = [...data.incomes];
+    const newAges = [...data.ages];
+    
     if (count > data.peopleCount) {
       for (let i = data.peopleCount; i < count; i++) {
         newIncomes.push(820); // Default to roughly min wage
+        newAges.push(25); // Default eligible age
       }
     } else {
       newIncomes.splice(count);
+      newAges.splice(count);
     }
-    setData({ ...data, peopleCount: count, incomes: newIncomes });
+    
+    // Logic: If 1 person -> T1 default. If 2 -> T2. 
+    let defaultTypology = Typology.T1;
+    if (count === 1) defaultTypology = Typology.T1;
+    else if (count === 2) defaultTypology = Typology.T2;
+    else if (count === 3) defaultTypology = Typology.T3;
+    else if (count >= 4) defaultTypology = Typology.T4;
+
+    setData({ ...data, peopleCount: count, incomes: newIncomes, ages: newAges, typology: defaultTypology });
   };
 
-  // --- Calculations ---
+  // --- Layer 1: Definitions & Eligibility ---
 
-  // 1. Determine Typology
-  const typology = useMemo((): Typology => {
-    if (data.peopleCount === 1) return Typology.T1;
+  // 1.1 Max Allowed Typology (Adequada)
+  const allowedTypology = useMemo((): Typology => {
+    if (data.peopleCount === 1) return Typology.T2;
     if (data.peopleCount === 2) return Typology.T2;
     if (data.peopleCount === 3) return Typology.T3;
-    if (data.peopleCount >= 4 && data.peopleCount <= 6) return Typology.T4;
+    if (data.peopleCount === 4) return Typology.T4;
     return Typology.T5;
   }, [data.peopleCount]);
 
-  // 2. Determine RMR (Rent Limit)
-  const rmr = useMemo(() => {
-    return RENT_LIMITS[data.municipality][typology];
-  }, [data.municipality, typology]);
+  // 1.2 RMR of the Allowed Typology (Reference Ceiling)
+  const rmrAllowed = useMemo(() => {
+    return RENT_LIMITS[data.municipality][allowedTypology];
+  }, [data.municipality, allowedTypology]);
 
-  // 3. Household Income
+  // 1.3 Effective RMR for Calculation (Based on Typology Adequacy Logic)
+  // If selected typology is smaller than allowed, use limit of selected.
+  // If selected is larger, limit is kept at allowed (if eligible).
+  const effectiveCalculationTypology = useMemo(() => {
+    const selectedIdx = TYPOLOGY_ORDER.indexOf(data.typology);
+    const allowedIdx = TYPOLOGY_ORDER.indexOf(allowedTypology);
+    return selectedIdx < allowedIdx ? data.typology : allowedTypology;
+  }, [data.typology, allowedTypology]);
+
+  const rmrCalculation = useMemo(() => {
+    return RENT_LIMITS[data.municipality][effectiveCalculationTypology];
+  }, [data.municipality, effectiveCalculationTypology]);
+
+  // 1.4 Household Income
   const householdIncome = useMemo(() => {
     return data.incomes.reduce((acc, curr) => acc + curr, 0);
   }, [data.incomes]);
 
-  // 4. Max Rent by Effort Rate (60%)
+  // 1.5 Max Rent by Effort Rate (60%)
   const maxEffortRent = useMemo(() => {
     return householdIncome * 0.60;
   }, [householdIncome]);
 
-  // 5. Percentages based on Year
+  // 1.6 STRICT ELIGIBILITY CHECK FUNCTION
+  const checkEligibility = (rent: number) => {
+    const reasons: string[] = [];
+
+    // Rule A: Age
+    const validAge = data.ages.every(a => a >= 18);
+    let ageCheck = false;
+    if (validAge) {
+      if (data.peopleCount === 2) {
+        // Couple exception: one can be up to 37 if other <= 35
+        const over35 = data.ages.filter(a => a > 35);
+        if (over35.length === 0) ageCheck = true;
+        else if (over35.length === 1 && over35[0] <= 37) ageCheck = true;
+      } else {
+        // Everyone must be <= 35
+        if (data.ages.every(a => a <= 35)) ageCheck = true;
+      }
+    }
+    if (!ageCheck) reasons.push("Idade inválida (18-35 anos, excepção casal até 37)");
+
+    // Rule B: Effort Rate (Golden Rule)
+    if (rent > maxEffortRent) {
+      reasons.push(`Taxa de esforço superior a 60% (Máx: ${maxEffortRent.toFixed(0)}€)`);
+    }
+
+    // Rule C: Typology Exception
+    const selectedIdx = TYPOLOGY_ORDER.indexOf(data.typology);
+    const allowedIdx = TYPOLOGY_ORDER.indexOf(allowedTypology);
+    
+    if (selectedIdx > allowedIdx) {
+      // If typology > allowed, Rent MUST be <= RMR of Allowed Typology
+      if (rent > rmrAllowed) {
+        reasons.push(`Tipologia superior à adequada (${allowedTypology}) com renda superior ao teto (${rmrAllowed}€).`);
+      }
+    }
+
+    return {
+      isEligible: reasons.length === 0,
+      reasons
+    };
+  };
+
+  const currentEligibility = checkEligibility(simulatedRent);
+
+  // --- Layer 2: Financial Calculation ---
+
+  // 2.1 Percentages
   const basePercent = useMemo(() => {
     switch (applicationYear) {
       case 1: return 0.50;
@@ -79,32 +187,29 @@ function App() {
 
   const bonusPercent = useMemo(() => {
     let bonus = 0;
-    if (data.isARU) bonus += 0.20; // +20% for ARU
-    if (data.isSingleParent) bonus += 0.20; // +20% for Single Parent (simplified)
-    if (data.hasDisability) bonus += 0.20; // +20% for Disability (simplified)
+    if (data.isARU) bonus += 0.20;
+    if (data.isSingleParent) bonus += 0.20;
+    if (data.hasDisability) bonus += 0.20;
     return bonus;
   }, [data.isARU, data.isSingleParent, data.hasDisability]);
 
-  const totalPercent = Math.min(basePercent + bonusPercent, 0.75); // Cap at 75% usually
+  const totalPercent = Math.min(basePercent + bonusPercent, 0.75);
 
-  // 6. Current Simulation Calculation
-  const currentSubsidy = useMemo(() => {
-    const incidenceValue = Math.min(simulatedRent, rmr);
-    if (simulatedRent > maxEffortRent) return 0;
-    return incidenceValue * totalPercent;
-  }, [simulatedRent, rmr, maxEffortRent, totalPercent]);
+  // 2.2 Subsidy Calculation Logic
+  const calculateSubsidy = (rent: number) => {
+    // 1. Base Incidence: Lower of Rent vs RMR (Calculation)
+    const base = Math.min(rent, rmrCalculation);
+    // 2. Apply Rate
+    return base * totalPercent;
+  };
 
-  // 7. Ranking Score Calculation
-  // P = R * A
-  // R = 100 - 25 * (Income / RMMG)
-  // A = 1 + 0.7*(N-1) + ...
+  const currentSubsidy = currentEligibility.isEligible ? calculateSubsidy(simulatedRent) : 0;
+
+  // --- Ranking Score (Auxiliary) ---
   const rankingDetails = useMemo(() => {
-    // Factor R
-    // Income ratio relative to RMMG. If Income >= 4 * RMMG, R = 0.
     const incomeRatio = householdIncome / RMMG;
     const factorR = Math.max(0, 100 - (25 * incomeRatio));
 
-    // Factor A
     let factorA = 1 + (0.7 * (data.peopleCount - 1));
     if (data.hasDisability) factorA += 0.25;
     if (data.isSingleParent) factorA += 0.25;
@@ -115,23 +220,19 @@ function App() {
 
 
   // --- Chart Data Generation ---
-  
-  // Financing Chart (Rent vs Subsidy)
   const chartData = useMemo(() => {
     const points = [];
-    const step = 10; // Updated step to 10
-    const maxGraphRent = Math.max(rmr * 1.5, maxEffortRent + 200, 1600);
+    const step = 10;
+    // Graph range logic
+    const maxGraphRent = Math.max(rmrAllowed * 1.5, maxEffortRent + 200, 1600);
 
     for (let r = 200; r <= maxGraphRent; r += step) {
+      const eligibility = checkEligibility(r);
       let subsidy = 0;
       let finalCost = r;
-      let ineligible = false;
 
-      if (r > maxEffortRent) {
-        ineligible = true;
-      } else {
-        const incidence = Math.min(r, rmr);
-        subsidy = incidence * totalPercent;
+      if (eligibility.isEligible) {
+        subsidy = calculateSubsidy(r);
         finalCost = r - subsidy;
       }
 
@@ -139,21 +240,18 @@ function App() {
         rent: r,
         subsidy: parseFloat(subsidy.toFixed(2)),
         finalCost: parseFloat(finalCost.toFixed(2)),
-        ineligible: ineligible ? 1 : 0,
+        ineligible: !eligibility.isEligible ? 1 : 0,
         effortLimit: parseFloat(maxEffortRent.toFixed(0)),
       });
     }
     return points;
-  }, [rmr, maxEffortRent, totalPercent]);
+  }, [rmrAllowed, maxEffortRent, totalPercent, data.ages, data.typology, data.peopleCount, householdIncome, checkEligibility, calculateSubsidy]); // Dependencies updated
 
-  // Ranking Chart (Income vs Score)
+  // Ranking Chart
   const rankingChartData = useMemo(() => {
     const points = [];
     const step = 50;
-    // Visualize income up to 5x RMMG or current income + buffer
     const maxGraphIncome = Math.max(householdIncome * 1.5, RMMG * 4.5);
-    
-    // Constant Factor A for this user configuration
     const factorA = rankingDetails.factorA;
 
     for (let inc = RMMG; inc <= maxGraphIncome; inc += step) {
@@ -170,7 +268,6 @@ function App() {
   }, [rankingDetails.factorA, householdIncome]);
 
 
-  // --- Render ---
   return (
     <div className="min-h-screen pb-20 bg-slate-50">
       
@@ -199,7 +296,7 @@ function App() {
             <section className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
               <h2 className="text-lg font-semibold text-slate-800 mb-4 flex items-center gap-2">
                 <MapPin className="w-5 h-5 text-indigo-500" />
-                Localização & Agregado
+                Dados do Agregado
               </h2>
               
               <div className="space-y-4">
@@ -208,7 +305,7 @@ function App() {
                   <select 
                     value={data.municipality}
                     onChange={(e) => setData({...data, municipality: e.target.value as Municipality})}
-                    className="w-full rounded-lg border-slate-300 border p-2.5 text-slate-700 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none transition-all"
+                    className="w-full rounded-lg border-slate-300 border p-2.5 text-slate-700 focus:ring-2 focus:ring-indigo-500 outline-none"
                   >
                     {Object.values(Municipality).map((m) => (
                       <option key={m} value={m}>{m}</option>
@@ -217,7 +314,7 @@ function App() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-slate-600 mb-1">Nº de Pessoas</label>
+                  <label className="block text-sm font-medium text-slate-600 mb-1">Nº de Candidatos</label>
                   <div className="flex items-center gap-4">
                     <input 
                       type="range" 
@@ -231,23 +328,97 @@ function App() {
                   </div>
                 </div>
 
+                {/* Candidate Details */}
                 <div className="space-y-3 pt-2">
-                  <label className="block text-sm font-medium text-slate-600">Rendimento Mensal Bruto (€)</label>
+                  <div className="grid grid-cols-6 gap-2 text-xs font-semibold text-slate-500 uppercase tracking-wide text-center">
+                    <div className="col-span-1"></div>
+                    <div className="col-span-2">Idade</div>
+                    <div className="col-span-3">Rendimento Mensal</div>
+                  </div>
                   {data.incomes.map((income, idx) => (
-                    <div key={idx} className="flex items-center gap-2">
-                      <div className="bg-slate-100 p-2 rounded-lg text-slate-500 text-xs font-bold w-8 text-center">
+                    <div key={idx} className="grid grid-cols-6 gap-2 items-center">
+                      <div className="col-span-1 bg-slate-100 py-2 rounded-lg text-slate-500 text-xs font-bold text-center">
                         #{idx + 1}
                       </div>
-                      <input 
-                        type="number"
-                        min="0"
-                        value={income}
-                        onChange={(e) => handleIncomeChange(idx, e.target.value)}
-                        className="flex-1 rounded-lg border-slate-300 border p-2 text-slate-700 focus:ring-2 focus:ring-indigo-500 outline-none"
-                      />
+                      <div className="col-span-2 relative">
+                        <input 
+                          type="number"
+                          min="18"
+                          max="99"
+                          value={data.ages[idx]}
+                          onChange={(e) => handleAgeChange(idx, e.target.value)}
+                          className="w-full rounded-lg border-slate-300 border p-2 text-slate-700 text-center focus:ring-2 focus:ring-indigo-500 outline-none"
+                        />
+                        <span className="absolute right-2 top-2 text-xs text-slate-400">anos</span>
+                      </div>
+                      <div className="col-span-3 relative">
+                        <input 
+                          type="number"
+                          min="0"
+                          value={income}
+                          onChange={(e) => handleIncomeChange(idx, e.target.value)}
+                          className="w-full rounded-lg border-slate-300 border p-2 text-slate-700 focus:ring-2 focus:ring-indigo-500 outline-none pr-6"
+                        />
+                        <span className="absolute right-2 top-2 text-xs text-slate-400">€</span>
+                      </div>
                     </div>
                   ))}
                 </div>
+
+                <div className="pt-4 border-t border-slate-100">
+                  <div className="flex justify-between items-center mb-1">
+                    <label className="block text-sm font-medium text-slate-600">Tipologia da Casa</label>
+                    <span className="text-[10px] bg-slate-100 text-slate-500 px-1.5 py-0.5 rounded">
+                      Adequada: {allowedTypology}
+                    </span>
+                  </div>
+                  <select 
+                    value={data.typology}
+                    onChange={(e) => setData({...data, typology: e.target.value as Typology})}
+                    className="w-full rounded-lg border border-slate-300 p-2.5 text-slate-700 focus:ring-2 focus:ring-indigo-500 outline-none"
+                  >
+                    {Object.values(Typology).map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </section>
+
+            {/* Bonifications */}
+            <section className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
+              <h2 className="text-lg font-semibold text-slate-800 mb-4 flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-indigo-500" />
+                Bonificações
+              </h2>
+              <div className="space-y-3">
+                <label className="flex items-start p-3 border border-slate-200 rounded-xl cursor-pointer hover:bg-slate-50 transition-colors">
+                  <input 
+                    type="checkbox"
+                    checked={data.isARU}
+                    onChange={(e) => setData({...data, isARU: e.target.checked})}
+                    className="w-5 h-5 text-indigo-600 rounded focus:ring-indigo-500 border-gray-300 mt-0.5"
+                  />
+                  <span className="ml-3 text-sm text-slate-700">Área de Reabilitação Urbana (+20%)</span>
+                </label>
+                <label className="flex items-start p-3 border border-slate-200 rounded-xl cursor-pointer hover:bg-slate-50 transition-colors">
+                  <input 
+                    type="checkbox"
+                    checked={data.isSingleParent}
+                    onChange={(e) => setData({...data, isSingleParent: e.target.checked})}
+                    className="w-5 h-5 text-indigo-600 rounded focus:ring-indigo-500 border-gray-300 mt-0.5"
+                  />
+                  <span className="ml-3 text-sm text-slate-700">Família Monoparental (+20%)</span>
+                </label>
+                <label className="flex items-start p-3 border border-slate-200 rounded-xl cursor-pointer hover:bg-slate-50 transition-colors">
+                  <input 
+                    type="checkbox"
+                    checked={data.hasDisability}
+                    onChange={(e) => setData({...data, hasDisability: e.target.checked})}
+                    className="w-5 h-5 text-indigo-600 rounded focus:ring-indigo-500 border-gray-300 mt-0.5"
+                  />
+                  <span className="ml-3 text-sm text-slate-700">Portador de Deficiência (+20%)</span>
+                </label>
               </div>
             </section>
 
@@ -271,47 +442,6 @@ function App() {
                    </button>
                  ))}
               </div>
-              <div className="mt-3 text-xs text-slate-500 text-center">
-                Taxa Base: <span className="font-bold text-indigo-600">{(basePercent * 100).toFixed(0)}%</span>
-              </div>
-            </section>
-
-            <section className="bg-white rounded-2xl p-6 shadow-sm border border-slate-100">
-              <h2 className="text-lg font-semibold text-slate-800 mb-4 flex items-center gap-2">
-                <CheckCircle2 className="w-5 h-5 text-indigo-500" />
-                Bonificações
-              </h2>
-              <div className="space-y-3">
-                <label className="flex items-start p-3 border border-slate-200 rounded-xl cursor-pointer hover:bg-slate-50 transition-colors">
-                  <input 
-                    type="checkbox"
-                    checked={data.isARU}
-                    onChange={(e) => setData({...data, isARU: e.target.checked})}
-                    className="w-5 h-5 text-indigo-600 rounded focus:ring-indigo-500 border-gray-300 mt-0.5"
-                  />
-                  <span className="ml-3 text-sm text-slate-700">Área de Reabilitação Urbana (+20%)</span>
-                </label>
-                
-                <label className="flex items-start p-3 border border-slate-200 rounded-xl cursor-pointer hover:bg-slate-50 transition-colors">
-                  <input 
-                    type="checkbox"
-                    checked={data.isSingleParent}
-                    onChange={(e) => setData({...data, isSingleParent: e.target.checked})}
-                    className="w-5 h-5 text-indigo-600 rounded focus:ring-indigo-500 border-gray-300 mt-0.5"
-                  />
-                  <span className="ml-3 text-sm text-slate-700">Família Monoparental (+20%)</span>
-                </label>
-
-                <label className="flex items-start p-3 border border-slate-200 rounded-xl cursor-pointer hover:bg-slate-50 transition-colors">
-                  <input 
-                    type="checkbox"
-                    checked={data.hasDisability}
-                    onChange={(e) => setData({...data, hasDisability: e.target.checked})}
-                    className="w-5 h-5 text-indigo-600 rounded focus:ring-indigo-500 border-gray-300 mt-0.5"
-                  />
-                  <span className="ml-3 text-sm text-slate-700">Portador de Deficiência (+20%)</span>
-                </label>
-              </div>
             </section>
           </div>
 
@@ -320,9 +450,13 @@ function App() {
             
             {/* KPI Cards */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-               <InfoCard label="Tipologia Adequada" value={typology} highlight colorClass="text-indigo-600" />
-               <InfoCard label="Teto Renda (RMR)" value={`${rmr}€`} />
-               <InfoCard label="Limite Esforço (60%)" value={`${maxEffortRent.toFixed(0)}€`} subtext="do rendimento bruto" />
+               <InfoCard 
+                 label="Tipologia Adequada" 
+                 value={allowedTypology} 
+                 subtext={`Máximo p/ ${data.peopleCount} pax`}
+               />
+               <InfoCard label="Teto Cálculo (RMR)" value={`${rmrCalculation}€`} />
+               <InfoCard label="Limite 60% (Esforço)" value={`${maxEffortRent.toFixed(0)}€`} />
                <InfoCard label="Taxa Apoio" value={`${(totalPercent * 100).toFixed(0)}%`} colorClass="text-green-600" />
             </div>
 
@@ -344,46 +478,45 @@ function App() {
                   onChange={(e) => setSimulatedRent(Number(e.target.value))}
                   className="w-full h-3 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-sky-500"
                 />
-                 <div className="flex justify-between text-xs text-slate-400 mt-2">
-                    <span>200€</span>
-                    <span>2000€</span>
+                 
+                 {/* Eligibility Status Banner */}
+                 <div className={`mt-6 p-4 rounded-xl border flex items-start gap-3 ${currentEligibility.isEligible ? 'bg-green-50 border-green-200' : 'bg-red-50 border-red-200'}`}>
+                    {currentEligibility.isEligible ? (
+                      <CheckCircle2 className="w-6 h-6 text-green-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <XCircle className="w-6 h-6 text-red-600 shrink-0 mt-0.5" />
+                    )}
+                    <div>
+                      <h3 className={`font-bold ${currentEligibility.isEligible ? 'text-green-800' : 'text-red-800'}`}>
+                        {currentEligibility.isEligible ? 'Candidatura Elegível' : 'Candidatura Inelegível'}
+                      </h3>
+                      {!currentEligibility.isEligible && (
+                        <ul className="mt-1 list-disc list-inside text-sm text-red-700 space-y-1">
+                          {currentEligibility.reasons.map((r, i) => <li key={i}>{r}</li>)}
+                        </ul>
+                      )}
+                      {currentEligibility.isEligible && (
+                        <p className="text-sm text-green-700 mt-1">Cumpre todos os critérios de elegibilidade para a renda selecionada.</p>
+                      )}
+                    </div>
                  </div>
             </div>
 
-            {/* Formula Visualization - Centered Above Chart */}
+            {/* Formula Visualization */}
             <FormulaDisplay 
               rentReal={simulatedRent}
-              rmr={rmr}
+              rmr={rmrCalculation}
               totalPercent={totalPercent}
               subsidy={currentSubsidy}
               year={applicationYear}
             />
 
-            {/* Warnings */}
-            {simulatedRent > maxEffortRent && (
-               <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-start gap-3">
-                  <AlertTriangle className="w-5 h-5 text-red-500 shrink-0 mt-0.5" />
-                  <div>
-                    <h4 className="text-sm font-bold text-red-700">Candidatura Inelegível</h4>
-                    <p className="text-sm text-red-600 mt-1">
-                      A renda atual ({simulatedRent}€) ultrapassa 60% do rendimento bruto mensal do agregado ({householdIncome}€). 
-                      O limite máximo de renda permitido para o seu rendimento é de <strong>{maxEffortRent.toFixed(0)}€</strong>.
-                    </p>
-                  </div>
-               </div>
-            )}
-
-            {simulatedRent > rmr && simulatedRent <= maxEffortRent && (
-               <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-4 flex items-start gap-3">
-                  <Info className="w-5 h-5 text-yellow-600 shrink-0 mt-0.5" />
-                  <div>
-                    <h4 className="text-sm font-bold text-yellow-800">Teto Máximo Atingido</h4>
-                    <p className="text-sm text-yellow-700 mt-1">
-                      A renda ({simulatedRent}€) é superior ao Teto Máximo de Referência (RMR) para {data.municipality} ({rmr}€). 
-                      Pelas novas regras (DL 42/2024), <strong>não é excluído</strong>, mas o apoio será calculado apenas sobre os {rmr}€. O valor excedente ({simulatedRent - rmr}€) é suportado integralmente por si.
-                    </p>
-                  </div>
-               </div>
+            {/* Analyst Tips */}
+            {simulatedRent > rmrCalculation && currentEligibility.isEligible && (
+               <AnalystTip title="Teto Máximo Atingido" type="warning">
+                  A sua renda ({simulatedRent}€) é superior ao Teto de Referência ({rmrCalculation}€). 
+                  Pelas novas regras, <strong>mantém-se elegível</strong>, mas o subsídio incide apenas sobre os {rmrCalculation}€. O valor excedente é pago integralmente por si.
+               </AnalystTip>
             )}
 
             {/* Financing Chart */}
@@ -448,8 +581,9 @@ function App() {
                     />
                     <Legend />
 
+                    {/* Reference Lines for Constraints */}
                     <ReferenceLine x={maxEffortRent} stroke={COLORS.danger} strokeDasharray="3 3" label={{ value: 'Limite 60%', fill: COLORS.danger, fontSize: 12, position: 'insideTopRight' }} />
-                    <ReferenceLine x={rmr} stroke={COLORS.warning} strokeDasharray="5 5" label={{ value: `Teto RMR (${rmr}€)`, fill: COLORS.warning, fontSize: 12, position: 'insideTopRight' }} />
+                    <ReferenceLine x={rmrAllowed} stroke={COLORS.warning} strokeDasharray="5 5" label={{ value: `Teto RMR Adequado`, fill: COLORS.warning, fontSize: 12, position: 'insideTopRight' }} />
 
                     {chartView === 'subsidy' ? (
                       <Area 
@@ -474,13 +608,9 @@ function App() {
                         strokeWidth={3}
                       />
                     )}
-                     <ReferenceDot x={simulatedRent} y={chartView === 'subsidy' ? (simulatedRent > maxEffortRent ? 0 : Math.min(simulatedRent, rmr) * totalPercent) : (simulatedRent > maxEffortRent ? simulatedRent : simulatedRent - Math.min(simulatedRent, rmr) * totalPercent)} r={6} fill={COLORS.accent} stroke="#fff" strokeWidth={2} />
+                     <ReferenceDot x={simulatedRent} y={chartView === 'subsidy' ? (currentEligibility.isEligible ? currentSubsidy : 0) : (currentEligibility.isEligible ? simulatedRent - currentSubsidy : simulatedRent)} r={6} fill={COLORS.accent} stroke="#fff" strokeWidth={2} />
                   </AreaChart>
                 </ResponsiveContainer>
-              </div>
-              <div className="mt-4 text-xs text-slate-400 text-center flex items-center justify-center gap-2">
-                <Info className="w-4 h-4" />
-                <span>O gráfico ilustra a evolução do apoio para a tipologia <strong>{typology}</strong> ({data.municipality}) à medida que a renda varia.</span>
               </div>
             </section>
 
@@ -517,6 +647,10 @@ function App() {
                           <p className="text-xs">Baseado no nº de pessoas ({data.peopleCount}) e bonificações sociais.</p>
                        </div>
                     </div>
+
+                    <AnalystTip title="A Pontuação é Invariável" type="warning">
+                      A sua pontuação depende <strong>exclusivamente</strong> do seu rendimento e da composição do agregado. Escolher uma casa mais cara ou mudar de concelho <strong>NÃO</strong> altera a sua posição na fila de espera.
+                    </AnalystTip>
                  </div>
 
                  {/* Ranking Chart */}
